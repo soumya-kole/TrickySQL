@@ -13,7 +13,7 @@ This is more readable solution :
 WITH bidirectional_friendship AS (
     SELECT user1_id, user2_id
     FROM Friendship
-    UNION
+    UNION ALL
     SELECT user2_id, user1_id
     FROM Friendship
 ),
