@@ -8,14 +8,12 @@ output even with `0` working drivers. `D` collapses each driver's active month t
 `active_drivers` reduces to a simple `M.month >= D.joining_month` range join,
 grouped by month.
 
-`valid_rides` inner-joins `Rides` to `AcceptedRides` — filtered to
-`YEAR(requested_at) = 2020` — *before* joining that pair to `M`. Doing the inner
-join first means an unaccepted ride, or a ride accepted in a different year,
-never produces a row to begin with; joining `AcceptedRides` separately with a
-`LEFT JOIN` would let those rows survive (as NULL-decorated matches) and get
-counted anyway, and matching purely on `MONTH(requested_at)` without pinning the
-year would also pull in rides from other years that happen to share a month
-number.
+`valid_rides` counts working drivers per month straight from the accepted
+rides. Joining `AcceptedRides` to `Rides` (for `requested_at`) keeps only
+accepted rides, and `YEAR(requested_at) = 2020` drops rides from other years
+that share a month number. It doesn't need `M`, so months with no accepted
+rides simply have no row here; the final `LEFT JOIN` from `active_drivers`
+brings them back.
 
 The count itself is `COUNT(DISTINCT ar.driver_id)`, not `COUNT(ar.ride_id)`. The
 question asks for the *percentage of drivers* who worked that month, not the
@@ -24,13 +22,14 @@ is still one working driver, so counting rides would overstate the percentage
 (and could push it past what the ride/driver ratio should allow) whenever a
 driver has more than one accepted ride in a given month.
 
-Finally, `COALESCE(ROUND(v.driver_cnt * 100 / a.joined, 2), 0)` handles the
-"zero active drivers" edge case the problem calls out explicitly. `a.joined` is
-never `NULL` (`COUNT()` returns `0`, not `NULL`, when nothing matches), but
-dividing by that `0` still evaluates to `NULL` in MySQL regardless — division by
-zero yields `NULL`, not an error, independent of whether the operands
-themselves are `NULL`. `COALESCE` turns that `NULL` back into the `0` the
-problem requires.
+Finally, `COALESCE(ROUND(v.driver_cnt * 100 / a.joined, 2), 0)` turns two
+kinds of `NULL` into the `0` the problem requires:
+
+- a month with no accepted rides has no `valid_rides` row, so `v.driver_cnt`
+  is `NULL` after the `LEFT JOIN`;
+- a month with zero active drivers has `a.joined = 0` (`COUNT()` returns `0`,
+  not `NULL`), and division by zero yields `NULL` in MySQL rather than an
+  error.
 
 #### MySQL
 
@@ -63,21 +62,17 @@ WITH RECURSIVE
     ),
     valid_rides AS (
         SELECT
-            M.month AS ride_month,
+            MONTH(r.requested_at) AS ride_month,
             COUNT(DISTINCT ar.driver_id) AS driver_cnt
-        FROM M
-        LEFT JOIN (
-            Rides r
-            JOIN AcceptedRides ar
-                ON r.ride_id = ar.ride_id
-                AND YEAR(r.requested_at) = 2020
-        ) ON M.month = MONTH(r.requested_at)
-        GROUP BY 1
+        FROM AcceptedRides ar
+        JOIN Rides r ON ar.ride_id = r.ride_id
+        WHERE YEAR(r.requested_at) = 2020
+        GROUP BY ride_month
     )
 SELECT
     a.month,
     COALESCE(ROUND(v.driver_cnt * 100 / a.joined, 2), 0) AS working_percentage
-FROM valid_rides v
-JOIN active_drivers a ON a.month = v.ride_month
+FROM active_drivers a
+LEFT JOIN valid_rides v ON a.month = v.ride_month
 ORDER BY a.month;
 ```
